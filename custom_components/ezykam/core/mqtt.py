@@ -35,6 +35,7 @@ import logging
 import ssl
 import time
 import uuid
+import zlib
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
 
@@ -55,12 +56,25 @@ DEFAULT_KEEPALIVE = 60
 #: Protocol ids used by the portal.
 PROTOCOL_SIGNALING = 302
 PROTOCOL_COMMAND = 312
+PROTOCOL_LOW_POWER_STATUS = 4
 
 #: Message types carried in ``data.header.type``.
 TYPE_OFFER = "offer"
 TYPE_ANSWER = "answer"
 TYPE_CANDIDATE = "candidate"
 TYPE_DISCONNECT = "disconnect"
+TYPE_RESOLUTION = "resolution"
+TYPE_SPEAKER = "speaker"
+TYPE_RECORD_QUERY_BY_DAY = "recordQueryByDay"
+TYPE_PLAYBACK_START = "playbackStart"
+TYPE_PLAYBACK_FINISH = "playbackFinish"
+TYPE_PLAYBACK_OPERATION = "playbackOperation"
+
+#: Portal command values for in-session ``resolution`` and ``speaker`` RPCs.
+CLARITY_HD = 0
+CLARITY_SD = 1
+SPEAKER_CLOSE = 0
+SPEAKER_OPEN = 1
 
 #: ``stream_type`` mapping read from the portal bundle:
 #: ``{mainStream: 2 -> 0, substream: 4 -> 1, otherStream: 8 -> 2}``.
@@ -93,6 +107,27 @@ def device_out_topic(moto_id: str, device_id: str, parent_id: str | None = None)
 def new_session_id() -> str:
     """Portal generates ``uuid().replace(/-/g, "")`` for each session."""
     return uuid.uuid4().hex
+
+
+def low_power_wakeup_topic(device_id: str) -> str:
+    """MQTT topic used to wake battery-powered cameras (portal module 93382)."""
+    return f"m/w/{device_id}"
+
+
+def low_power_status_topic(device_id: str, parent_id: str | None = None) -> str:
+    """MQTT topic where a woken battery camera publishes ``dps[149]``."""
+    return f"smart/decrypt/in/{parent_id or device_id}"
+
+
+def low_power_wakeup_payload(local_key: str) -> bytes:
+    """Compute the binary wake-up payload from a camera's ``localKey``.
+
+    Reproduces the portal's ``(crc32(localKey) >>> 0).toString(16)`` paired-hex
+    byte sequence transmitted to ``m/w/{devId}``.
+    """
+    crc = zlib.crc32(local_key.encode("utf-8")) & 0xFFFFFFFF
+    hex_str = format(crc, "x")
+    return bytes(int(hex_str[i : i + 2], 16) for i in range(0, len(hex_str), 2))
 
 
 def build_envelope(
@@ -311,8 +346,8 @@ class EzykamMqttClient:
     async def wait_connected(self, timeout: float = 30.0) -> None:
         await asyncio.wait_for(self._connected.wait(), timeout)
 
-    async def publish(self, topic: str, payload: str, qos: int = 1) -> None:
-        """Publish one signaling message.
+    async def publish(self, topic: str, payload: str | bytes, qos: int = 1) -> None:
+        """Publish one signaling or control message.
 
         Raises :class:`EzykamTransportError` when the link is down so callers
         can decide between buffering and failing fast.
@@ -322,7 +357,10 @@ class EzykamMqttClient:
             raise EzykamTransportError("MQTT is not connected")
         async with self._publish_lock:
             await client.publish(topic, payload, qos=qos)
-        _LOGGER.debug("MQTT -> %s: %s", self.safe(topic), self.safe(payload))
+        if isinstance(payload, bytes):
+            _LOGGER.debug("MQTT -> %s: <binary %d bytes>", self.safe(topic), len(payload))
+        else:
+            _LOGGER.debug("MQTT -> %s: %s", self.safe(topic), self.safe(payload))
 
     # -- internals ----------------------------------------------------
     async def _run(self) -> None:

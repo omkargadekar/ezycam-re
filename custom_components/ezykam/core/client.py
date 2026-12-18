@@ -133,6 +133,7 @@ class EzykamClient:
         self.region = region
         self.cloud_type = cloud_type
         self.auth = auth or AuthSession(region=region, cloud_type=cloud_type)
+        self._raw_cookie_header: str | None = None
 
         if session is None:
             timeout = aiohttp.ClientTimeout(
@@ -203,15 +204,18 @@ class EzykamClient:
                 continue
             rendered = jar[name].OutputString()  # "s-sid=value" (quoted if needed)
             if rendered != f"{name}={expected}":
-                _LOGGER.warning(
-                    "Cookie %s would be sent re-encoded (%s vs %s); dropping it "
-                    "and sending the header only, which is what the portal does",
+                _LOGGER.debug(
+                    "Cookie %s would be sent re-encoded (%s vs %s); forwarding unquoted raw Cookie header",
                     name,
                     mask(rendered),
                     mask(f"{name}={expected}"),
                 )
-                # Any mismatched value is worse than omitting it: the explicit
-                # s-sid header is the mechanism the portal itself relies on.
+                # Keep aiohttp's cookie jar from double-quoting reserved base64/token
+                # characters while still sending the exact unquoted Cookie header
+                # expected by web.ezykam.com.
+                self._raw_cookie_header = "; ".join(
+                    f"{k}={v}" for k, v in cookies.items()
+                )
                 self._session.cookie_jar.clear(
                     lambda morsel: morsel.key in cookies
                 )
@@ -245,6 +249,8 @@ class EzykamClient:
                 headers[HEADER_SESSION_ID] = self.auth.sid
             if self.auth.csrf_token:
                 headers[HEADER_CSRF_TOKEN] = self.auth.csrf_token
+            if self._raw_cookie_header:
+                headers["cookie"] = self._raw_cookie_header
         return headers
 
     def _absorb_cookies(self, response: aiohttp.ClientResponse) -> None:
@@ -273,6 +279,7 @@ class EzykamClient:
             self.auth.csrf_token = csrf
             changed = True
         if changed:
+            self._raw_cookie_header = None
             _LOGGER.debug(
                 "Session cookies updated: sid_fp=%s csrf_fp=%s",
                 self.auth.sid_fingerprint,
@@ -576,6 +583,215 @@ class EzykamClient:
         return await self.request(
             "/api/customized/rtc/config",
             {"devId": str(device_id), "clientTraceId": secrets.token_hex(16)},
+            cloud_type=self.cloud_type_for_device(str(device_id)),
+        )
+
+    async def jarvis_config(self, device_id: str) -> Any:
+        """Fetch WebRTC/Jarvis configuration via ``/api/jarvis/config``."""
+        return await self.request(
+            "/api/jarvis/config",
+            {"devId": str(device_id), "clientTraceId": secrets.token_hex(16)},
+            cloud_type=self.cloud_type_for_device(str(device_id)),
+        )
+
+    async def jarvis_config_v4(self, device_id: str) -> Any:
+        """Probe WebRTC V4 configuration via ``/api/jarvis/configV4``."""
+        return await self.request(
+            "/api/jarvis/configV4",
+            {"devId": str(device_id), "clientTraceId": secrets.token_hex(16)},
+            cloud_type=self.cloud_type_for_device(str(device_id)),
+        )
+
+    async def jarvis_sd_list(
+        self,
+        device_id: str,
+        *,
+        year: int,
+        month: int,
+        day: int,
+        session_id: str | None = None,
+    ) -> Any:
+        """Query HEVC/Jarvis SD-card recording clips for a calendar day."""
+        return await self.request(
+            "/api/jarvis/sd/list",
+            {
+                "devId": str(device_id),
+                "sessionId": session_id or secrets.token_hex(16),
+                "year": int(year),
+                "month": int(month),
+                "day": int(day),
+            },
+            cloud_type=self.cloud_type_for_device(str(device_id)),
+        )
+
+    async def jarvis_sd_allocate(
+        self, device_id: str, *, session_id: str, sdp: str
+    ) -> Any:
+        """Allocate a Jarvis WebRTC SD-card playback session using an SDP offer."""
+        return await self.request(
+            "/api/jarvis/sd/allocate",
+            {
+                "sessionId": str(session_id),
+                "devId": str(device_id),
+                "format": "sdp",
+                "value": sdp,
+            },
+            cloud_type=self.cloud_type_for_device(str(device_id)),
+        )
+
+    async def jarvis_sd_play(
+        self,
+        device_id: str,
+        *,
+        session_id: str,
+        start_time: int,
+        end_time: int,
+        play_time: int | None = None,
+    ) -> Any:
+        """Start streaming an allocated Jarvis SD-card clip time range."""
+        return await self.request(
+            "/api/jarvis/sd/play",
+            {
+                "devId": str(device_id),
+                "sessionId": str(session_id),
+                "startTime": int(start_time),
+                "endTime": int(end_time),
+                "playTime": int(play_time if play_time is not None else start_time),
+            },
+            cloud_type=self.cloud_type_for_device(str(device_id)),
+        )
+
+    async def jarvis_sd_status(self, device_id: str, *, session_id: str) -> Any:
+        """Query status of an active Jarvis SD-card replay session."""
+        return await self.request(
+            "/api/jarvis/sd/status",
+            {"sessionId": str(session_id), "devId": str(device_id)},
+            cloud_type=self.cloud_type_for_device(str(device_id)),
+        )
+
+    async def jarvis_sd_close(self, device_id: str, *, session_id: str) -> Any:
+        """Close an allocated Jarvis SD-card replay session."""
+        return await self.request(
+            "/api/jarvis/sd/close",
+            {"sessionId": str(session_id), "devId": str(device_id)},
+            cloud_type=self.cloud_type_for_device(str(device_id)),
+        )
+
+    async def share_list(self) -> Any:
+        """List devices shared with or from this account."""
+        return await self.request("/api/customized/playback/shareList", {})
+
+    async def cloud_date_list(
+        self, device_id: str, *, timezone_offset: str = "+00:00"
+    ) -> Any:
+        """Query calendar dates that have cloud storage video recordings."""
+        return await self.request(
+            "/api/cloud/date/list",
+            {"devId": str(device_id), "timeZone": str(timezone_offset)},
+            cloud_type=self.cloud_type_for_device(str(device_id)),
+        )
+
+    async def cloud_video_list(self, device_id: str, *, day_start_ms: int) -> Any:
+        """Query cloud storage video segments for a day (midnight UTC/local ms)."""
+        return await self.request(
+            "/api/customized/video/list",
+            {"devId": str(device_id), "time": int(day_start_ms)},
+            cloud_type=self.cloud_type_for_device(str(device_id)),
+        )
+
+    async def cloud_url(
+        self, item: dict[str, Any], *, start_time: int | None = None
+    ) -> Any:
+        """Resolve an encrypted HLS playback URL for a cloud video segment."""
+        payload = dict(item)
+        if start_time is not None:
+            payload["startTime"] = int(start_time)
+        dev = str(payload.get("devId") or "")
+        return await self.request(
+            "/api/customized/cloud/url",
+            payload,
+            cloud_type=self.cloud_type_for_device(dev) if dev else None,
+        )
+
+    async def cloud_range_url(self, device_id: str, *, prefix: Any) -> Any:
+        """Resolve an alert-event video clip URL from ``gmtCreate``/prefix."""
+        return await self.request(
+            "/api/customized/range/url",
+            {"devId": str(device_id), "prefix": prefix},
+            cloud_type=self.cloud_type_for_device(str(device_id)),
+        )
+
+    async def cloud_download_urls(self, items: list[dict[str, Any]]) -> Any:
+        """Resolve batch download URLs for selected cloud recording items."""
+        import json as _json
+
+        return await self.request(
+            "/api/customized/down/url",
+            {"qc": _json.dumps(list(items))},
+        )
+
+    async def cloud_events(self, device_id: str) -> Any:
+        """Query configured and available cloud AI event algorithms."""
+        return await self.request(
+            "/api/cloud/event",
+            {"devId": str(device_id)},
+            cloud_type=self.cloud_type_for_device(str(device_id)),
+        )
+
+    async def message_list(
+        self,
+        device_id: str,
+        *,
+        start_time: int | None = None,
+        end_time: int | None = None,
+        offset: int = 0,
+        limit: int = 30,
+    ) -> Any:
+        """Query historical motion/alert messages for a device."""
+        payload: dict[str, Any] = {
+            "devId": str(device_id),
+            "offset": int(offset),
+            "limit": int(limit),
+        }
+        if start_time is not None:
+            payload["startTime"] = int(start_time)
+        if end_time is not None:
+            payload["endTime"] = int(end_time)
+        return await self.request(
+            "/api/playback/message/list",
+            payload,
+            cloud_type=self.cloud_type_for_device(str(device_id)),
+        )
+
+    PTZ_DIRECTIONS: tuple[str, ...] = (
+        "UP",
+        "RIGHT_UP",
+        "RIGHT",
+        "RIGHT_DOWN",
+        "DOWN",
+        "LEFT_DOWN",
+        "LEFT",
+        "LEFT_UP",
+    )
+
+    async def ptz_control(self, device_id: str, direction: str) -> Any:
+        """Start continuous PTZ movement in one of the 8 portal directions."""
+        norm = str(direction).upper()
+        if norm not in self.PTZ_DIRECTIONS:
+            raise ValueError(
+                f"Unsupported PTZ direction {direction!r}; expected one of {self.PTZ_DIRECTIONS}"
+            )
+        return await self.request(
+            "/api/customized/ptz/control",
+            {"devId": str(device_id), "direction": norm},
+            cloud_type=self.cloud_type_for_device(str(device_id)),
+        )
+
+    async def ptz_stop(self, device_id: str) -> Any:
+        """Stop an in-flight PTZ pan/tilt movement."""
+        return await self.request(
+            "/api/customized/ptz/stop",
+            {"devId": str(device_id)},
             cloud_type=self.cloud_type_for_device(str(device_id)),
         )
 
