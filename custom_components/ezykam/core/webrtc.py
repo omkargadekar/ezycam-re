@@ -665,6 +665,7 @@ class StreamStats:
     command_acks: int = 0
     active_clarity: str = ""
     selected_pair: dict[str, Any] | None = None
+    last_media_at: float = 0.0
 
     @property
     def is_connected(self) -> bool:
@@ -786,8 +787,11 @@ class WebRtcSession:
         auto_enforce_clarity: bool = False,
         replay: Mapping[str, int] | None = None,
         on_fmp4_segment: Callable[[bytes, bool], Awaitable[None] | None] | None = None,
+        on_h264_au: Callable[[bytes, int], Awaitable[None] | None] | None = None,
         on_event: Callable[[str, dict[str, Any]], Awaitable[None] | None] | None = None,
         allow_turn: bool = True,
+        decode_video_frames: bool = True,
+        hevc_decode_interval_s: float = 0.0,
     ) -> None:
         self.client = client
         self.mqtt = mqtt
@@ -803,7 +807,12 @@ class WebRtcSession:
         self.auto_enforce_clarity = auto_enforce_clarity
         self.replay = dict(replay) if replay is not None else None
         self.on_fmp4_segment = on_fmp4_segment
+        self.on_h264_au = on_h264_au
         self.on_event = on_event
+        self.decode_video_frames = bool(decode_video_frames)
+        self.hevc_decode_interval_s = max(0.0, float(hevc_decode_interval_s))
+        self._last_hevc_decode_mono: float = 0.0
+        self._h264_hooked: bool = False
 
         self.session_id = new_session_id()
         self.stats = StreamStats()
@@ -834,6 +843,18 @@ class WebRtcSession:
     @property
     def capabilities(self) -> SkillCapabilities | None:
         return self._capabilities
+
+    def set_decode_policy(
+        self,
+        *,
+        decode_video_frames: bool | None = None,
+        hevc_decode_interval_s: float | None = None,
+    ) -> None:
+        """Adjust continuous software frame decoding without restarting the stream."""
+        if decode_video_frames is not None:
+            self.decode_video_frames = bool(decode_video_frames)
+        if hevc_decode_interval_s is not None:
+            self.hevc_decode_interval_s = max(0.0, float(hevc_decode_interval_s))
 
     # ------------------------------------------------------------------
     async def start(self, *, connect_timeout: float = DEFAULT_CONNECT_TIMEOUT) -> StreamStats:
@@ -995,6 +1016,7 @@ class WebRtcSession:
         await self._flush_pending_remote()
 
         await self._wait_connected(connect_timeout)
+        self._hook_h264_receiver()
         if (
             self.auto_enforce_clarity
             and not self._use_hevc_datachannel
@@ -1265,6 +1287,8 @@ class WebRtcSession:
         if assembled is None:
             return
         is_init, blob = assembled
+        now = time.monotonic()
+        self.stats.last_media_at = now
         self.stats.dc_segments_received = asm.segments_completed
         if self.on_fmp4_segment is not None:
             res = self.on_fmp4_segment(blob, is_init)
@@ -1272,6 +1296,19 @@ class WebRtcSession:
                 await res
         if is_init or not asm.init_segment:
             return
+        sparse_only = False
+        if not self.decode_video_frames:
+            if self.hevc_decode_interval_s <= 0.0:
+                return
+            if (now - self._last_hevc_decode_mono) < self.hevc_decode_interval_s:
+                return
+            self._last_hevc_decode_mono = now
+            sparse_only = True
+        elif self.hevc_decode_interval_s > 0.0:
+            if (now - self._last_hevc_decode_mono) < self.hevc_decode_interval_s:
+                return
+            self._last_hevc_decode_mono = now
+
         loop = asyncio.get_running_loop()
         async with self._dc_decode_lock:
             try:
@@ -1281,11 +1318,16 @@ class WebRtcSession:
             except Exception as exc:  # noqa: BLE001
                 self.stats.errors.append(f"fmp4 decode error: {exc}")
                 return
-            for frame in frames:
-                await self._emit_video_frame(frame)
+            if sparse_only:
+                if frames:
+                    await self._emit_video_frame(frames[0])
+            else:
+                for frame in frames:
+                    await self._emit_video_frame(frame)
 
     async def _emit_video_frame(self, frame: Any) -> None:
         self.stats.video_frames += 1
+        self.stats.last_media_at = time.monotonic()
         self.stats.last_width = frame.width
         self.stats.last_height = frame.height
         if self.on_video_frame is not None:
@@ -1354,7 +1396,42 @@ class WebRtcSession:
             f"ice={self._pc.iceConnectionState})"
         )
 
+    def _hook_h264_receiver(self) -> None:
+        """Intercept depayloaded H.264 Annex-B frames before aiortc decodes them."""
+        if self._use_hevc_datachannel or self._pc is None or self._h264_hooked:
+            return
+        for tr in self._pc.getTransceivers():
+            if getattr(tr, "kind", None) == "video" and getattr(tr, "receiver", None) is not None:
+                rx = tr.receiver
+                q = getattr(rx, "_RTCRtpReceiver__decoder_queue", None)
+                if q is None:
+                    continue
+                orig_put = q.put
+                loop = asyncio.get_running_loop()
+
+                def _tap_put(item: Any) -> Any:
+                    if item is not None:
+                        _codec, enc = item
+                        self.stats.last_media_at = time.monotonic()
+                        cb = self.on_h264_au
+                        if cb is not None:
+                            try:
+                                res = cb(bytes(enc.data), int(enc.timestamp))
+                                if asyncio.iscoroutine(res):
+                                    loop.create_task(res)
+                            except Exception as exc:  # noqa: BLE001
+                                _LOGGER.debug("on_h264_au callback error: %s", exc)
+                        if not self.decode_video_frames:
+                            return None
+                    return orig_put(item)
+
+                q.put = _tap_put
+                self._h264_hooked = True
+                break
+
     def _consume_video(self, track: Any) -> None:
+        self._hook_h264_receiver()
+
         async def _run() -> None:
             try:
                 # aiortc tracks are NOT async iterators: they expose recv().

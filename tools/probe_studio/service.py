@@ -238,6 +238,9 @@ class ActiveStreamState:
     last_encode_ms: float = 0.0
     first_frame_monotonic: float = 0.0
     last_frame_monotonic: float = 0.0
+    last_media_monotonic: float = 0.0
+    decode_video_frames: bool = True
+    hevc_decode_interval_s: float = 0.0
     frame_timestamps: deque[float] = field(default_factory=lambda: deque(maxlen=60))
     frame_condition: asyncio.Condition = field(default_factory=asyncio.Condition)
     webrtc_stats: dict[str, Any] = field(default_factory=dict)
@@ -522,7 +525,7 @@ class ProbeStudioService:
         hq_dir: Path | None = None,
         detector: YoloOnnxDetector | None = None,
         freeze_reconnect_s: float = 15.0,
-        max_watchdog_reconnects: int = 3,
+        max_watchdog_reconnects: int = 5,
         auto_hd_on_alert: bool = True,
         auto_hd_duration_s: float = 30.0,
         client_factory: ClientFactory | None = None,
@@ -542,6 +545,7 @@ class ProbeStudioService:
         self._stream_locks: dict[str, asyncio.Lock] = {}
         self._ptz_stop_tasks: dict[str, asyncio.Task[None]] = {}
         self._hd_boost_tasks: dict[str, asyncio.Task[None]] = {}
+        self._reconnect_tasks: dict[str, asyncio.Task[None]] = {}
 
         self.auth_state: str = "idle"  # idle | qr_pending | authenticated | error
         self.auth_status_text: str = "Not connected. Generate a QR code or restore saved session."
@@ -674,7 +678,7 @@ class ProbeStudioService:
                     else None
                 )
                 vault_listing = self.vault.list_chunks() if emit_heavy else None
-                chain_audit = self.vault.verify_chain() if emit_heavy else None
+                chain_audit = self.vault.get_chain_status(max_age_s=60.0) if emit_heavy else None
                 edge_st = (
                     self.edge_agent.status(
                         vault_total_bytes=(vault_listing or {}).get("total_bytes", 0)
@@ -1333,6 +1337,9 @@ class ProbeStudioService:
         allow_hevc: bool = True,
         auto_enforce_clarity: bool = True,
         replay: dict[str, int] | None = None,
+        decode_video_frames: bool = True,
+        hevc_decode_interval_s: float = 0.0,
+        preserve_recorder: bool = False,
     ) -> dict[str, Any]:
         """Start (or restart) live WebRTC stream for one camera."""
         if profile not in (PROFILE_MAIN, PROFILE_SUB):
@@ -1347,7 +1354,7 @@ class ProbeStudioService:
                 raise RuntimeError(f"Camera {device_id} is reported offline by cloud")
 
             if device_id in self.streams:
-                await self._stop_stream_unlocked(device_id)
+                await self._stop_stream_unlocked(device_id, preserve_recorder=preserve_recorder)
 
             mqtt = await ensure_mqtt_fn()
 
@@ -1429,10 +1436,21 @@ class ProbeStudioService:
             )
 
             async def on_fmp4_segment(blob: bytes, is_init: bool) -> None:
+                st = state_holder.get("state")
+                if st is not None:
+                    st.last_media_monotonic = time.monotonic()
                 ring_buf.feed_segment(blob, is_init)
                 rec = self.recorders.get(device_id)
                 if rec is not None:
                     rec.feed_fmp4_segment(blob, is_init)
+
+            def on_h264_au(blob: bytes, rtp_ts: int) -> None:
+                st = state_holder.get("state")
+                if st is not None:
+                    st.last_media_monotonic = time.monotonic()
+                rec = self.recorders.get(device_id)
+                if rec is not None:
+                    rec.feed_h264_au(blob, rtp_ts)
 
             async def on_frame(frame: Any) -> None:
                 state = state_holder.get("state")
@@ -1486,11 +1504,14 @@ class ProbeStudioService:
                 profile=profile,
                 on_video_frame=on_frame,
                 on_fmp4_segment=on_fmp4_segment,
+                on_h264_au=on_h264_au,
                 ice_transport_policy="relay" if eff_force_relay else None,
                 allow_turn=eff_allow_turn,
                 allow_hevc=allow_hevc,
                 auto_enforce_clarity=auto_enforce_clarity,
                 replay=replay,
+                decode_video_frames=decode_video_frames,
+                hevc_decode_interval_s=hevc_decode_interval_s,
             )
 
             state = ActiveStreamState(
@@ -1503,6 +1524,8 @@ class ProbeStudioService:
                 allow_hevc=allow_hevc,
                 is_replay=bool(replay),
                 replay_window=dict(replay) if replay else None,
+                decode_video_frames=bool(decode_video_frames),
+                hevc_decode_interval_s=max(0.0, float(hevc_decode_interval_s)),
                 fps_limiter=FpsRateLimiter(sanitized_fps if sanitized_fps > 0 else None),
                 recorder_status_provider=lambda d=device_id: (
                     self.recorders[d].status() if d in self.recorders else None
@@ -1563,8 +1586,10 @@ class ProbeStudioService:
             return state.telemetry_dict()
 
     async def _watch_stream_health(self, state: ActiveStreamState) -> None:
+        healthy_reset_s = max(60.0, self._freeze_reconnect_s * 10.0)
         try:
             while state.device_id in self.streams and self.streams[state.device_id] is state:
+                now = time.monotonic()
                 if state.session.stats.errors and state.status != "error":
                     state.last_error = "; ".join(state.session.stats.errors)
                     if any("overflow" in e or "ended" in e for e in state.session.stats.errors):
@@ -1577,27 +1602,45 @@ class ProbeStudioService:
                         self._emit_state()
                         return
 
+                pc = getattr(state.session, "_pc", None)
+                pc_state = getattr(pc, "connectionState", None) if pc is not None else None
+                last_activity = max(
+                    state.last_frame_monotonic,
+                    state.last_media_monotonic,
+                    float(getattr(state.session.stats, "last_media_at", 0.0) or 0.0),
+                )
+                if (
+                    state.watchdog_reconnects > 0
+                    and last_activity > state.started_at_monotonic
+                    and (now - state.started_at_monotonic) >= healthy_reset_s
+                    and (now - last_activity) < self._freeze_reconnect_s
+                ):
+                    state.watchdog_reconnects = 0
+
                 if (
                     self._max_watchdog_reconnects > 0
                     and state.auto_watchdog
                     and not state.is_replay
                     and state.status == "streaming"
-                    and state.last_frame_monotonic > 0
+                    and last_activity > 0
                 ):
-                    stalled_for = time.monotonic() - state.last_frame_monotonic
-                    if stalled_for >= self._freeze_reconnect_s:
+                    stalled_for = now - last_activity
+                    pc_dropped = pc_state in ("failed", "closed")
+                    if pc_dropped or stalled_for >= self._freeze_reconnect_s:
                         if state.watchdog_reconnects < self._max_watchdog_reconnects:
                             next_attempt = state.watchdog_reconnects + 1
+                            reason = f"connectionState={pc_state}" if pc_dropped else f"Frame freeze > {self._freeze_reconnect_s:.0f}s"
                             self._log_event(
                                 "warn",
                                 "watchdog",
-                                f"[{state.device_id}] Frame freeze > {self._freeze_reconnect_s:.0f}s "
+                                f"[{state.device_id}] {reason} "
                                 f"(attempt {next_attempt}/{self._max_watchdog_reconnects}); reconnecting...",
                             )
-                            asyncio.create_task(
+                            task = asyncio.create_task(
                                 self._reconnect_frozen_stream(state, attempt=next_attempt),
                                 name=f"watchdog-reconnect-{state.device_id}",
                             )
+                            self._reconnect_tasks[state.device_id] = task
                             return
                         state.status = "error"
                         state.last_error = f"Frozen > {self._freeze_reconnect_s:.0f}s after max watchdog retries"
@@ -1608,22 +1651,58 @@ class ProbeStudioService:
             pass
 
     async def _reconnect_frozen_stream(self, prev_state: ActiveStreamState, *, attempt: int) -> None:
-        await asyncio.sleep(min(4.0, 1.2 * attempt))
-        if self.streams.get(prev_state.device_id) is not prev_state:
-            return
+        device_id = prev_state.device_id
+        prev_state.status = "reconnecting"
+        self._emit_state()
+        cur_attempt = attempt
         try:
-            await self.start_stream(
-                prev_state.device_id,
-                profile=prev_state.requested_profile,
-                force_relay=prev_state.force_relay,
-                target_fps=prev_state.target_fps,
-                allow_hevc=prev_state.allow_hevc,
-            )
-            new_st = self.streams.get(prev_state.device_id)
-            if new_st is not None:
-                new_st.watchdog_reconnects = attempt
-        except Exception as exc:  # noqa: BLE001
-            self._log_event("error", "watchdog", f"[{prev_state.device_id}] Auto-reconnect failed: {exc}")
+            while cur_attempt <= self._max_watchdog_reconnects:
+                delay_s = min(5.0, 0.8 * cur_attempt)
+                await asyncio.sleep(delay_s)
+                if self.streams.get(device_id) is not prev_state:
+                    return
+                try:
+                    await self.start_stream(
+                        device_id,
+                        profile=prev_state.requested_profile,
+                        force_relay=prev_state.force_relay,
+                        ice_mode=prev_state.ice_mode,
+                        target_fps=prev_state.target_fps,
+                        allow_hevc=prev_state.allow_hevc,
+                        decode_video_frames=prev_state.decode_video_frames,
+                        hevc_decode_interval_s=prev_state.hevc_decode_interval_s,
+                        preserve_recorder=True,
+                    )
+                    new_st = self.streams.get(device_id)
+                    if new_st is not None:
+                        new_st.watchdog_reconnects = cur_attempt
+                        self._emit_state()
+                    return
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:  # noqa: BLE001
+                    if self._reconnect_tasks.get(device_id) is not asyncio.current_task():
+                        return
+                    prev_state.status = "reconnecting"
+                    prev_state.watchdog_reconnects = cur_attempt
+                    prev_state.last_error = f"Reconnect {cur_attempt}/{self._max_watchdog_reconnects} failed: {exc}"
+                    if device_id not in self.streams:
+                        self.streams[device_id] = prev_state
+                    self._log_event(
+                        "warn",
+                        "watchdog",
+                        f"[{device_id}] Auto-reconnect attempt {cur_attempt}/{self._max_watchdog_reconnects} failed: {exc}",
+                    )
+                    self._emit_state()
+                    cur_attempt += 1
+
+            prev_state.status = "error"
+            prev_state.last_error = f"Reconnect exhausted after {self._max_watchdog_reconnects} attempts"
+            self._log_event("error", "watchdog", f"[{device_id}] {prev_state.last_error}")
+            self._emit_state()
+        finally:
+            if self._reconnect_tasks.get(device_id) is asyncio.current_task():
+                self._reconnect_tasks.pop(device_id, None)
 
     async def start_multi_streams(
         self,
@@ -1668,24 +1747,29 @@ class ProbeStudioService:
                 out.append({"device_id": dev_id, "ok": True, "telemetry": res})
         return out
 
-    async def _stop_stream_unlocked(self, device_id: str) -> None:
+    async def _stop_stream_unlocked(self, device_id: str, *, preserve_recorder: bool = False) -> None:
         boost_task = self._hd_boost_tasks.pop(device_id, None)
         if boost_task is not None and not boost_task.done():
             boost_task.cancel()
 
-        rec = self.recorders.pop(device_id, None)
-        if rec is not None:
-            loop = asyncio.get_running_loop()
-            try:
-                completed = await loop.run_in_executor(None, rec.stop)
-                if completed:
-                    self._log_event(
-                        "ok",
-                        "recorder",
-                        f"[{device_id}] Sealed chunk {completed['filename']} on stream stop",
-                    )
-            except Exception:  # noqa: BLE001
-                pass
+        if not preserve_recorder:
+            rec_task = self._reconnect_tasks.pop(device_id, None)
+            if rec_task is not None and rec_task is not asyncio.current_task() and not rec_task.done():
+                rec_task.cancel()
+
+            rec = self.recorders.pop(device_id, None)
+            if rec is not None:
+                loop = asyncio.get_running_loop()
+                try:
+                    completed = await loop.run_in_executor(None, rec.stop)
+                    if completed:
+                        self._log_event(
+                            "ok",
+                            "recorder",
+                            f"[{device_id}] Sealed chunk {completed['filename']} on stream stop",
+                        )
+                except Exception:  # noqa: BLE001
+                    pass
 
         state = self.streams.pop(device_id, None)
         if state is None:
@@ -2505,10 +2589,14 @@ class ProbeStudioService:
         for t in list(self._hd_boost_tasks.values()):
             t.cancel()
         self._hd_boost_tasks.clear()
+        for t in list(self._reconnect_tasks.values()):
+            t.cancel()
+        self._reconnect_tasks.clear()
         for dev_id in list(self.recorders):
             rec = self.recorders.pop(dev_id, None)
             if rec is not None:
                 rec.stop()
+        self.vault.shutdown()
         if self._telemetry_task is not None and not self._telemetry_task.done():
             self._telemetry_task.cancel()
             try:

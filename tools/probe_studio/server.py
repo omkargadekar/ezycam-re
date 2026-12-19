@@ -176,6 +176,8 @@ def create_app(service: ProbeStudioService) -> web.Application:
             ice_mode = str(body.get("ice_mode")) if body.get("ice_mode") is not None else None
             target_fps = float(body.get("target_fps", 0.0) or 0.0)
             allow_hevc = bool(body.get("allow_hevc", True))
+            decode_video_frames = bool(body.get("decode_video_frames", True))
+            hevc_decode_interval_s = float(body.get("hevc_decode_interval_s", 0.0) or 0.0)
             replay = body.get("replay")
             if replay is not None and not isinstance(replay, dict):
                 raise ValueError("replay must be an object with start_time and end_time")
@@ -190,6 +192,8 @@ def create_app(service: ProbeStudioService) -> web.Application:
                 target_fps=target_fps,
                 allow_hevc=allow_hevc,
                 replay=replay,
+                decode_video_frames=decode_video_frames,
+                hevc_decode_interval_s=hevc_decode_interval_s,
             )
             return web.json_response({"ok": True, "telemetry": telemetry})
         except LookupError as exc:

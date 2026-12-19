@@ -609,9 +609,13 @@
 
     card.querySelector('[data-role="subline"]').textContent =
       `${s.device_id} · ${codec} · uptime ${s.uptime_s}s · frames=${s.frame_seq} (raw=${s.raw_frames_received ?? s.frame_seq})`;
-    card.querySelector('[data-role="hud-left"]').textContent =
-      `${s.is_replay ? "REPLAY " : ""}${s.status.toUpperCase()} · ${resStr} ${codec}`;
-    card.querySelector('[data-role="hud-right"]').textContent = `${s.live_fps} fps`;
+    const statusTxt =
+      s.status === "reconnecting"
+        ? `RECONNECTING (#${s.watchdog_reconnects || 1})...`
+        : `${s.is_replay ? "REPLAY " : ""}${s.status.toUpperCase()} · ${resStr} ${codec}`;
+    card.querySelector('[data-role="hud-left"]').textContent = statusTxt;
+    const isZcNoDecode = Boolean(s.recorder && s.recorder.zero_copy && s.live_fps === 0);
+    card.querySelector('[data-role="hud-right"]').textContent = isZcNoDecode ? "Zero-Copy" : `${s.live_fps} fps`;
 
     card.querySelector('[data-role="t-res"]').textContent = `${resStr} (${codec})`;
     card.querySelector('[data-role="t-fps"]').textContent = `${s.live_fps} / ${capText}`;

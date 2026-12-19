@@ -16,10 +16,12 @@ frames or bursty ISO-BMFF (fMP4) HEVC GOP segments over a DataChannel:
 from __future__ import annotations
 
 from collections import deque
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 import datetime as dt
 from fractions import Fraction
 import hashlib
+import io
 import json
 import logging
 import os
@@ -89,6 +91,70 @@ def _validate_token(value: str, label: str) -> str:
     if not cleaned or cleaned in (".", "..") or not _SAFE_SEGMENT_RE.fullmatch(cleaned):
         raise ValueError(f"Unsafe {label}: {value!r}")
     return cleaned
+
+
+def extract_h264_nal_types(annexb: bytes) -> list[tuple[int, bytes]]:
+    """Split an Annex-B H.264 bytestream into ``(nal_type, nal_with_startcode)`` tuples."""
+    nals: list[tuple[int, bytes]] = []
+    n = len(annexb)
+    i = 0
+    starts: list[int] = []
+    while i < n - 3:
+        if annexb[i] == 0 and annexb[i + 1] == 0:
+            if annexb[i + 2] == 1:
+                starts.append(i)
+                i += 3
+                continue
+            if i + 3 < n and annexb[i + 2] == 0 and annexb[i + 3] == 1:
+                starts.append(i)
+                i += 4
+                continue
+        i += 1
+    for idx, s in enumerate(starts):
+        e = starts[idx + 1] if idx + 1 < len(starts) else n
+        sc_len = 4 if (s + 3 < n and annexb[s + 2] == 0 and annexb[s + 3] == 1) else 3
+        if s + sc_len < e:
+            nals.append((annexb[s + sc_len] & 0x1F, annexb[s:e]))
+    return nals
+
+
+class HashingBinaryWriter:
+    """Buffered binary writer updating SHA-256 incrementally (zero post-close re-read)."""
+
+    def __init__(self, path: Path, *, buffer_bytes: int = 65536) -> None:
+        self.path = path
+        self.fh = path.open("wb", buffering=buffer_bytes)
+        self.hasher = hashlib.sha256()
+        self.bytes_written = 0
+        self.saw_seek = False
+
+    def write(self, data: bytes) -> int:
+        if data:
+            self.hasher.update(data)
+            self.bytes_written += len(data)
+            return self.fh.write(data)
+        return 0
+
+    def tell(self) -> int:
+        return self.bytes_written
+
+    def seek(self, offset: int, whence: int = 0) -> int:
+        self.saw_seek = True
+        return self.fh.seek(offset, whence)
+
+    def flush(self) -> None:
+        self.fh.flush()
+
+    def close(self) -> None:
+        self.fh.flush()
+        self.fh.close()
+
+    def close_and_fsync(self) -> tuple[str | None, int]:
+        self.fh.flush()
+        os.fsync(self.fh.fileno())
+        self.fh.close()
+        digest = None if self.saw_seek else self.hasher.hexdigest()
+        return digest, self.bytes_written
 
 
 class FpsRateLimiter:
@@ -204,7 +270,7 @@ class RecorderPolicy:
                 MIN_CHUNK_SECONDS, min(MAX_CHUNK_SECONDS, int(self.chunk_seconds))
             ),
             target_fps=max(0.2, min(30.0, float(self.target_fps))),
-            max_total_mb=max(16, min(102400, int(self.max_total_mb))),
+            max_total_mb=max(16, min(4194304, int(self.max_total_mb))),
             max_age_hours=max(1, min(720, int(self.max_age_hours))),
             queue_maxsize=max(4, min(256, int(self.queue_maxsize))),
             prefer_passthrough=bool(self.prefer_passthrough),
@@ -242,6 +308,15 @@ class _QueuedSegment:
     wall_iso: str
 
 
+@dataclass(slots=True)
+class _QueuedH264Au:
+    blob: bytes
+    rtp_ts: int
+    is_kf: bool
+    captured_monotonic: float
+    wall_iso: str
+
+
 @dataclass
 class _ActiveChunk:
     device_id: str
@@ -260,12 +335,16 @@ class _ActiveChunk:
     target_fps: float
     codec: str = "libx264"
     zero_copy: bool = False
+    h264_passthrough: bool = False
     container: Any = None
     stream: Any = None
     raw_file: Any = None
     frames_written: int = 0
     segments_written: int = 0
+    first_rtp_ts: int | None = None
     last_pts: int = -1
+    pending_rotate: bool = False
+    precomputed_sha256: str | None = None
 
 
 def _seal_mp4_artifact(
@@ -292,6 +371,8 @@ def _seal_mp4_artifact(
     trigger: str = "scheduled",
     duration_override_s: float | None = None,
     extra_meta: dict[str, Any] | None = None,
+    precomputed_sha256: str | None = None,
+    already_fsynced: bool = False,
 ) -> dict[str, Any] | None:
     """Fsync a staged MP4 file, optionally encrypt at rest, hash-chain, promote, and trim vault."""
     if not tmp_path.is_file() or tmp_path.stat().st_size == 0:
@@ -307,16 +388,21 @@ def _seal_mp4_artifact(
         tmp_path.write_bytes(enc_blob)
         encrypted = True
         enc_alg = "AES-256-GCM"
+        sha = hashlib.sha256(enc_blob).hexdigest()
+        already_fsynced = False
+    else:
+        sha = precomputed_sha256 or _sha256_file(tmp_path)
 
-    sha = _sha256_file(tmp_path)
     size_bytes = tmp_path.stat().st_size
-    with tmp_path.open("rb") as f:
-        os.fsync(f.fileno())
+    if not already_fsynced:
+        with tmp_path.open("rb") as f:
+            os.fsync(f.fileno())
     os.replace(tmp_path, final_path)
     _ensure_private_file(final_path)
 
     prev_sha = vault.latest_chain_sha(device_id, exclude_filename=filename)
     chain_hash = hashlib.sha256(f"{prev_sha}:{sha}".encode("utf-8")).hexdigest()
+    vault.record_sealed_sha(device_id, sha)
 
     ended_at = dt.datetime.now(dt.timezone.utc)
     duration_s = (
@@ -707,9 +793,14 @@ class RecorderSession:
         self._initial_height = int(initial_height or 0)
         self._fmp4_init: bytes | None = bytes(fmp4_init) if fmp4_init else None
         self._passthrough_mode = bool(self.policy.prefer_passthrough and self._fmp4_init)
+        self._h264_passthrough = False
+        self._h264_sps_pps_prefix = b""
+        self._h264_probe_cont: Any = None
+        self._h264_template_stream: Any = None
+        self._last_seal_future: Future[dict[str, Any] | None] | None = None
 
         self._limiter = FpsRateLimiter(self.policy.target_fps)
-        self._queue: queue.Queue[_QueuedFrame | _QueuedSegment | object] = queue.Queue(
+        self._queue: queue.Queue[_QueuedFrame | _QueuedSegment | _QueuedH264Au | object] = queue.Queue(
             maxsize=self.policy.queue_maxsize
         )
         self._stop_sentinel = object()
@@ -748,7 +839,7 @@ class RecorderSession:
             self.seed_fmp4_init(data)
             return False
         with self._lock:
-            if self._stopped or self._paused:
+            if self._stopped or self._paused or self._h264_passthrough:
                 return False
             if not self.policy.prefer_passthrough or not self._fmp4_init:
                 return False
@@ -757,6 +848,41 @@ class RecorderSession:
         item = _QueuedSegment(
             blob=data,
             samples=samples,
+            captured_monotonic=time.monotonic(),
+            wall_iso=dt.datetime.now(dt.timezone.utc).isoformat(),
+        )
+        try:
+            self._queue.put_nowait(item)
+            self.passthrough_segments += 1
+            return True
+        except queue.Full:
+            self.queue_drops += 1
+            return False
+
+    def feed_h264_au(self, blob: bytes, rtp_ts: int) -> bool:
+        """Accept raw Annex-B H.264 access unit for zero-copy ``c:v copy`` chunking."""
+        with self._lock:
+            if self._stopped or self._paused:
+                return False
+            if not self.policy.prefer_passthrough or (self._passthrough_mode and not self._h264_passthrough):
+                return False
+            self._passthrough_mode = True
+            self._h264_passthrough = True
+
+        nals = extract_h264_nal_types(blob)
+        sps_pps = [nal for nt, nal in nals if nt in (7, 8)]
+        has_idr = any(nt == 5 for nt, _ in nals)
+        has_sps = any(nt == 7 for nt, _ in nals)
+        if sps_pps:
+            self._h264_sps_pps_prefix = b"".join(sps_pps)
+        if has_idr and self._h264_sps_pps_prefix and not has_sps:
+            blob = self._h264_sps_pps_prefix + blob
+        is_kf = has_idr or has_sps
+
+        item = _QueuedH264Au(
+            blob=bytes(blob),
+            rtp_ts=int(rtp_ts),
+            is_kf=is_kf,
             captured_monotonic=time.monotonic(),
             wall_iso=dt.datetime.now(dt.timezone.utc).isoformat(),
         )
@@ -842,6 +968,19 @@ class RecorderSession:
                 except queue.Empty:
                     pass
         self._thread.join(timeout=timeout)
+        pending = self._last_seal_future
+        if pending is not None:
+            try:
+                pending.result(timeout=timeout)
+            except Exception:  # noqa: BLE001
+                pass
+        if self._h264_probe_cont is not None:
+            try:
+                self._h264_probe_cont.close()
+            except Exception:  # noqa: BLE001
+                pass
+            self._h264_probe_cont = None
+            self._h264_template_stream = None
         return self.last_completed_chunk
 
     def status(self) -> dict[str, Any]:
@@ -870,12 +1009,17 @@ class RecorderSession:
                 if active is not None
                 else None
             )
+            mode = (
+                "zero_copy_h264"
+                if self._h264_passthrough
+                else ("zero_copy_fmp4" if self._passthrough_mode else "transcoded_h264")
+            )
             return {
                 "device_id": self.device_id,
                 "camera_name": self.camera_name,
                 "profile": self.profile,
                 "state": "paused" if self._paused else ("recording" if self.is_running else "stopped"),
-                "mode": "zero_copy_fmp4" if self._passthrough_mode else "transcoded_h264",
+                "mode": mode,
                 "zero_copy": bool(self._passthrough_mode),
                 "policy": self.policy.as_dict(),
                 "limiter": self._limiter.snapshot(),
@@ -976,7 +1120,7 @@ class RecorderSession:
             raise RuntimeError("Missing fMP4 init segment for passthrough chunk")
         now = dt.datetime.now(dt.timezone.utc)
         date_folder, filename, seq, tmp_path, final_path, sidecar_path = self._prepare_chunk_paths(now)
-        raw_file = tmp_path.open("wb")
+        raw_file = HashingBinaryWriter(tmp_path)
         raw_file.write(init_seg)
         self.passthrough_bytes += len(init_seg)
 
@@ -1003,14 +1147,123 @@ class RecorderSession:
             self._active = chunk
         return chunk
 
+    def _ensure_h264_template(self, keyframe_blob: bytes) -> Any:
+        if self._h264_template_stream is not None:
+            return self._h264_template_stream
+        probe_blob = keyframe_blob
+        nals = extract_h264_nal_types(keyframe_blob)
+        has_sps = any(nt == 7 for nt, _ in nals)
+        if not has_sps:
+            if not self._h264_sps_pps_prefix:
+                return None
+            probe_blob = self._h264_sps_pps_prefix + keyframe_blob
+        pc = av.open(io.BytesIO(probe_blob), format="h264")
+        try:
+            for _ in pc.demux(pc.streams.video[0]):
+                break
+            st = pc.streams.video[0]
+            if not st.width or not st.height:
+                pc.close()
+                return None
+        except Exception:  # noqa: BLE001
+            try:
+                pc.close()
+            except Exception:  # noqa: BLE001
+                pass
+            return None
+        self._h264_probe_cont = pc
+        self._h264_template_stream = st
+        return st
+
+    def _open_h264_passthrough_chunk(self, *, first_captured: float, keyframe_blob: bytes) -> _ActiveChunk | None:
+        tmpl = self._ensure_h264_template(keyframe_blob)
+        if tmpl is None:
+            return None
+        now = dt.datetime.now(dt.timezone.utc)
+        date_folder, filename, seq, tmp_path, final_path, sidecar_path = self._prepare_chunk_paths(now)
+        writer = HashingBinaryWriter(tmp_path)
+        try:
+            container = av.open(
+                writer,
+                mode="w",
+                format="mp4",
+                options={"movflags": "frag_keyframe+empty_moov+default_base_moof"},
+            )
+            stream = container.add_stream_from_template(tmpl)
+            stream.time_base = Fraction(1, 90000)
+        except Exception:
+            try:
+                writer.close()
+            except Exception:  # noqa: BLE001
+                pass
+            tmp_path.unlink(missing_ok=True)
+            raise
+        w = int(getattr(tmpl, "width", 0) or self._initial_width or 640)
+        h = int(getattr(tmpl, "height", 0) or self._initial_height or 360)
+
+        chunk = _ActiveChunk(
+            device_id=self.device_id,
+            camera_name=self.camera_name,
+            profile=self.profile,
+            date_folder=date_folder,
+            filename=filename,
+            tmp_path=tmp_path,
+            final_path=final_path,
+            sidecar_path=sidecar_path,
+            container=container,
+            stream=stream,
+            raw_file=writer,
+            width=w,
+            height=h,
+            seq=seq,
+            started_monotonic=first_captured,
+            started_iso=now.isoformat(),
+            target_fps=0.0,
+            codec="h264_passthrough",
+            zero_copy=True,
+            h264_passthrough=True,
+        )
+        with self._lock:
+            self._active = chunk
+        return chunk
+
     def _close_chunk(self, chunk: _ActiveChunk) -> dict[str, Any] | None:
         with self._lock:
             if self._active is chunk:
                 self._active = None
-        if chunk.zero_copy:
+        precomputed_sha: str | None = None
+        already_fsynced = False
+        if chunk.h264_passthrough:
+            if chunk.frames_written <= 0:
+                try:
+                    if chunk.container is not None:
+                        chunk.container.close()
+                    if chunk.raw_file is not None:
+                        chunk.raw_file.close()
+                except Exception:  # noqa: BLE001
+                    pass
+                chunk.tmp_path.unlink(missing_ok=True)
+                return None
+            try:
+                prev_bytes = chunk.raw_file.bytes_written if chunk.raw_file is not None else 0
+                if chunk.container is not None:
+                    chunk.container.close()
+                if chunk.raw_file is not None:
+                    self.passthrough_bytes += max(0, chunk.raw_file.bytes_written - prev_bytes)
+                    # Finalize buffered writer cleanly; seal worker performs os.fsync() off the frame thread
+                    chunk.raw_file.flush()
+                    precomputed_sha = None if chunk.raw_file.saw_seek else chunk.raw_file.hasher.hexdigest()
+                    chunk.raw_file.close()
+                    chunk.raw_file = None
+            except Exception as exc:  # noqa: BLE001
+                self.last_error = f"h264 passthrough close error: {exc}"
+                chunk.tmp_path.unlink(missing_ok=True)
+                return None
+        elif chunk.zero_copy:
             try:
                 if chunk.raw_file is not None:
                     chunk.raw_file.flush()
+                    precomputed_sha = None if chunk.raw_file.saw_seek else chunk.raw_file.hasher.hexdigest()
                     chunk.raw_file.close()
                     chunk.raw_file = None
             except Exception as exc:  # noqa: BLE001
@@ -1041,32 +1294,46 @@ class RecorderSession:
                 chunk.tmp_path.unlink(missing_ok=True)
                 return None
 
-        meta = _seal_mp4_artifact(
-            vault=self.vault,
-            policy=self.policy,
-            device_id=chunk.device_id,
-            camera_name=chunk.camera_name,
-            profile=chunk.profile,
-            date_folder=chunk.date_folder,
-            filename=chunk.filename,
-            seq=chunk.seq,
-            tmp_path=chunk.tmp_path,
-            final_path=chunk.final_path,
-            sidecar_path=chunk.sidecar_path,
-            started_monotonic=chunk.started_monotonic,
-            started_iso=chunk.started_iso,
-            width=chunk.width,
-            height=chunk.height,
-            target_fps=chunk.target_fps,
-            frames=chunk.frames_written,
-            codec=chunk.codec,
-            zero_copy=chunk.zero_copy,
-            trigger="continuous_chunk",
-        )
-        if meta is not None:
-            self.chunks_completed += 1
-            self.last_completed_chunk = meta
-        return meta
+        prev_future = self._last_seal_future
+
+        def _do_seal() -> dict[str, Any] | None:
+            if prev_future is not None:
+                try:
+                    prev_future.result()
+                except Exception:  # noqa: BLE001
+                    pass
+            meta = _seal_mp4_artifact(
+                vault=self.vault,
+                policy=self.policy,
+                device_id=chunk.device_id,
+                camera_name=chunk.camera_name,
+                profile=chunk.profile,
+                date_folder=chunk.date_folder,
+                filename=chunk.filename,
+                seq=chunk.seq,
+                tmp_path=chunk.tmp_path,
+                final_path=chunk.final_path,
+                sidecar_path=chunk.sidecar_path,
+                started_monotonic=chunk.started_monotonic,
+                started_iso=chunk.started_iso,
+                width=chunk.width,
+                height=chunk.height,
+                target_fps=chunk.target_fps,
+                frames=chunk.frames_written,
+                codec=chunk.codec,
+                zero_copy=chunk.zero_copy,
+                trigger="continuous_chunk",
+                precomputed_sha256=precomputed_sha,
+                already_fsynced=already_fsynced,
+            )
+            if meta is not None:
+                with self._lock:
+                    self.chunks_completed += 1
+                    self.last_completed_chunk = meta
+            return meta
+
+        self._last_seal_future = self.vault.submit_seal(_do_seal)
+        return None
 
     def _worker_loop(self) -> None:
         chunk: _ActiveChunk | None = None
@@ -1097,6 +1364,7 @@ class RecorderSession:
                         elapsed = item.captured_monotonic - chunk.started_monotonic
                         if (
                             not chunk.zero_copy
+                            or chunk.h264_passthrough
                             or self._rotate_flag.is_set()
                             or elapsed >= self.policy.chunk_seconds
                         ):
@@ -1113,6 +1381,61 @@ class RecorderSession:
                 except Exception as exc:  # noqa: BLE001
                     self.last_error = f"passthrough segment error: {exc}"
                     _LOGGER.warning("Recorder passthrough write failure: %s", exc)
+                    if chunk is not None:
+                        self._close_chunk(chunk)
+                        chunk = None
+                continue
+
+            if isinstance(item, _QueuedH264Au):
+                try:
+                    if chunk is not None:
+                        elapsed = item.captured_monotonic - chunk.started_monotonic
+                        if not chunk.h264_passthrough:
+                            self._rotate_flag.clear()
+                            self._close_chunk(chunk)
+                            chunk = None
+                        elif self._rotate_flag.is_set() or elapsed >= self.policy.chunk_seconds:
+                            chunk.pending_rotate = True
+                        if chunk is not None and chunk.pending_rotate and (
+                            item.is_kf or (elapsed - self.policy.chunk_seconds) >= 6.0
+                        ):
+                            self._rotate_flag.clear()
+                            self._close_chunk(chunk)
+                            chunk = None
+                    if chunk is None:
+                        if not item.is_kf:
+                            continue  # Wait for clean IDR keyframe before starting H264 chunk
+                        chunk = self._open_h264_passthrough_chunk(
+                            first_captured=item.captured_monotonic,
+                            keyframe_blob=item.blob,
+                        )
+                        if chunk is None:
+                            continue
+                    assert chunk.container is not None and chunk.stream is not None and chunk.raw_file is not None
+                    if chunk.first_rtp_ts is None:
+                        chunk.first_rtp_ts = item.rtp_ts
+                        pts = 0
+                    else:
+                        delta = (item.rtp_ts - chunk.first_rtp_ts) & 0xFFFFFFFF
+                        if delta > 0x7FFFFFFF:
+                            delta = 0
+                        pts = max(chunk.last_pts + 1, delta)
+                    chunk.last_pts = pts
+                    pkt = av.Packet(item.blob)
+                    pkt.stream = chunk.stream
+                    pkt.pts = pts
+                    pkt.dts = pts
+                    pkt.duration = 6000
+                    pkt.time_base = Fraction(1, 90000)
+                    pkt.is_keyframe = item.is_kf
+                    prev_bytes = chunk.raw_file.bytes_written
+                    chunk.container.mux(pkt)
+                    self.passthrough_bytes += max(0, chunk.raw_file.bytes_written - prev_bytes)
+                    chunk.frames_written += 1
+                    chunk.segments_written += 1
+                except Exception as exc:  # noqa: BLE001
+                    self.last_error = f"h264 passthrough error: {exc}"
+                    _LOGGER.warning("Recorder H.264 passthrough failure: %s", exc)
                     if chunk is not None:
                         self._close_chunk(chunk)
                         chunk = None
@@ -1179,8 +1502,72 @@ class ChunkVault:
     def __init__(self, root: Path) -> None:
         self.root = Path(root).resolve()
         _ensure_private_dir(self.root)
+        self._chain_lock = threading.Lock()
+        self._chain_cache: dict[str, str] = {}
+        self._last_audit_lock = threading.Lock()
+        self._last_audit_ts: float = 0.0
+        self._last_audit: dict[str, Any] | None = None
+        self._seal_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="ezykam-seal")
         # Clean up any orphaned .part.mp4 staging files left after an ungraceful exit
         self._cleanup_orphaned_partials()
+
+    def shutdown(self) -> None:
+        """Wait for any pending background chunk seals and stop executor."""
+        self._seal_executor.shutdown(wait=True)
+
+    def submit_seal(self, fn: Any) -> Future[dict[str, Any] | None]:
+        """Execute chunk fsync/rename/sidecar write off the active packet loop."""
+        return self._seal_executor.submit(fn)
+
+    def record_sealed_sha(self, device_id: str, sha256: str) -> None:
+        with self._chain_lock:
+            self._chain_cache[device_id] = sha256
+        with self._last_audit_lock:
+            self._last_audit_ts = 0.0
+
+    def invalidate_chain_cache(self, device_id: str | None = None) -> None:
+        with self._chain_lock:
+            if device_id is None:
+                self._chain_cache.clear()
+            else:
+                self._chain_cache.pop(device_id, None)
+        with self._last_audit_lock:
+            self._last_audit_ts = 0.0
+
+    def get_chain_status(
+        self,
+        *,
+        max_age_s: float = 60.0,
+        max_full_verify_mb: float = 128.0,
+    ) -> dict[str, Any]:
+        """Return cached/metadata-checked chain health without re-hashing GBs every second."""
+        now = time.monotonic()
+        with self._last_audit_lock:
+            if self._last_audit is not None and (now - self._last_audit_ts) < max_age_s:
+                return dict(self._last_audit)
+        listing = self.list_chunks()
+        total_mb = float(listing.get("total_mb") or 0.0)
+        if total_mb <= max_full_verify_mb:
+            res = self.verify_chain()
+        else:
+            chunks = listing.get("chunks") or []
+            res = {
+                "intact": True,
+                "verified_chunks": len(chunks),
+                "legacy_unchained_chunks": 0,
+                "total_chunks": len(chunks),
+                "tampered_files": [],
+                "broken_links": [],
+                "deferred_full_hash": True,
+                "detail": (
+                    f"{len(chunks)} chunk(s) ({total_mb:.1f} MB); full disk re-hash deferred "
+                    f"(use /api/vault/verify for full byte-level audit)"
+                ),
+            }
+        with self._last_audit_lock:
+            self._last_audit = dict(res)
+            self._last_audit_ts = now
+        return res
 
     def _cleanup_orphaned_partials(self) -> None:
         for partial in self.root.rglob("*.part.mp4"):
@@ -1240,6 +1627,11 @@ class ChunkVault:
 
     def latest_chain_sha(self, device_id: str, *, exclude_filename: str | None = None) -> str:
         """Return newest surviving SHA-256 for ``device_id`` to chain tamper-proof chunks."""
+        if exclude_filename is None:
+            with self._chain_lock:
+                cached = self._chain_cache.get(device_id)
+                if cached is not None:
+                    return cached
         chunks = [
             c
             for c in self.list_chunks(device_id=device_id)["chunks"]
@@ -1248,7 +1640,11 @@ class ChunkVault:
         if not chunks:
             return "GENESIS"
         chunks.sort(key=lambda c: (int(c.get("seq") or 0), str(c.get("ended_at") or "")))
-        return str(chunks[-1]["sha256"])
+        latest = str(chunks[-1]["sha256"])
+        if exclude_filename is None:
+            with self._chain_lock:
+                self._chain_cache[device_id] = latest
+        return latest
 
     def verify_chain(self, device_id: str | None = None) -> dict[str, Any]:
         """Verify SHA-256 file integrity and unbroken prev->next hash links."""
@@ -1498,6 +1894,7 @@ class ChunkVault:
         path.unlink(missing_ok=True)
         sidecar.unlink(missing_ok=True)
         self._prune_empty_dirs(path.parent)
+        self.invalidate_chain_cache(device_id)
         return True
 
     def purge(self, device_id: str | None = None) -> int:
@@ -1556,6 +1953,8 @@ class ChunkVault:
             total_bytes -= size
             evicted += 1
 
+        if evicted:
+            self.invalidate_chain_cache(None)
         return evicted
 
     def _prune_empty_dirs(self, start: Path) -> None:

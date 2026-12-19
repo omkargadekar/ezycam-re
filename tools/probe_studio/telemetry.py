@@ -108,7 +108,7 @@ def collect_fleet_metrics(service: "ProbeStudioService") -> dict[str, Any]:
     pos_stats = service.pos_engine.summary().get("stats") or {}
     edge_st = service.edge_agent.status(vault_total_bytes=vault_listing.get("total_bytes", 0))
     edge_ob = edge_st.get("outbox") or {}
-    chain_audit = service.vault.verify_chain()
+    chain_audit = service.vault.get_chain_status(max_age_s=60.0)
 
     return {
         "process": {
