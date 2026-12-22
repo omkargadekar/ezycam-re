@@ -49,6 +49,7 @@ class WebhookConfig:
     notify_day2_expiry: bool = True
     notify_ai_alerts: bool = True
     notify_pos_exceptions: bool = True
+    notify_camera_health: bool = True
     studio_base_url: str = "http://127.0.0.1:8765"
 
     def sanitized(self) -> "WebhookConfig":
@@ -61,6 +62,7 @@ class WebhookConfig:
             notify_day2_expiry=bool(self.notify_day2_expiry),
             notify_ai_alerts=bool(self.notify_ai_alerts),
             notify_pos_exceptions=bool(self.notify_pos_exceptions),
+            notify_camera_health=bool(self.notify_camera_health),
             studio_base_url=str(self.studio_base_url or "http://127.0.0.1:8765").strip()[:256],
         )
 
@@ -75,6 +77,7 @@ class WebhookConfig:
             "notify_day2_expiry": self.notify_day2_expiry,
             "notify_ai_alerts": self.notify_ai_alerts,
             "notify_pos_exceptions": self.notify_pos_exceptions,
+            "notify_camera_health": self.notify_camera_health,
             "studio_base_url": self.studio_base_url,
         }
 
@@ -105,6 +108,7 @@ class AlertNotifier:
                 notify_day2_expiry=bool(raw.get("notify_day2_expiry", True)),
                 notify_ai_alerts=bool(raw.get("notify_ai_alerts", True)),
                 notify_pos_exceptions=bool(raw.get("notify_pos_exceptions", True)),
+                notify_camera_health=bool(raw.get("notify_camera_health", True)),
                 studio_base_url=str(raw.get("studio_base_url") or "http://127.0.0.1:8765"),
             ).sanitized()
         except Exception:  # noqa: BLE001
@@ -123,6 +127,7 @@ class AlertNotifier:
             "notify_day2_expiry": self.config.notify_day2_expiry,
             "notify_ai_alerts": self.config.notify_ai_alerts,
             "notify_pos_exceptions": self.config.notify_pos_exceptions,
+            "notify_camera_health": self.config.notify_camera_health,
             "studio_base_url": self.config.studio_base_url,
         }
         tmp = self._config_path.with_suffix(".json.tmp")
@@ -146,6 +151,7 @@ class AlertNotifier:
             notify_day2_expiry=bool(patch.get("notify_day2_expiry", cur.notify_day2_expiry)),
             notify_ai_alerts=bool(patch.get("notify_ai_alerts", cur.notify_ai_alerts)),
             notify_pos_exceptions=bool(patch.get("notify_pos_exceptions", cur.notify_pos_exceptions)),
+            notify_camera_health=bool(patch.get("notify_camera_health", cur.notify_camera_health)),
             studio_base_url=str(patch.get("studio_base_url", cur.studio_base_url)),
         ).sanitized()
         self.config = merged
@@ -169,6 +175,8 @@ class AlertNotifier:
             return self.config.notify_ai_alerts
         if category == "pos_exception":
             return self.config.notify_pos_exceptions
+        if category == "camera_health":
+            return self.config.notify_camera_health
         return True
 
     async def send_alert(

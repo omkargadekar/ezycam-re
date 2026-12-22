@@ -48,6 +48,7 @@ from custom_components.ezykam.core.webrtc import (
 from .bakeoff import build_bakeoff_report
 from .digest import DigestEngine
 from .edge import EdgeStoreAgent
+from .health_monitor import CameraHealthMonitor
 from .notifier import AlertNotifier
 from .pos import PosCorrelationEngine
 from .recorder import (
@@ -608,6 +609,14 @@ class ProbeStudioService:
         }
         self.history_cache: dict[str, dict[str, Any]] = {}
         self._telemetry_task: asyncio.Task[None] | None = None
+        self.health_monitor = CameraHealthMonitor(
+            config_path=base_state_dir / "health_monitor_config.json",
+            cameras_provider=self._health_cameras_snapshot,
+            refresh_discovery_fn=self._health_refresh_discovery,
+            notify_fn=self.notifier.send_alert,
+            on_log=lambda lvl, stg, msg, details=None: self._log_event(lvl, stg, msg, details),
+            on_change=lambda: self._emit_state(),
+        )
 
     # ------------------------------------------------------------------
     # SSE event bus
@@ -908,6 +917,7 @@ class ProbeStudioService:
                 },
                 "pos": self.pos_engine.summary(),
                 "notifications": self.notifier.status(),
+                "health_monitor": self.health_monitor.status(),
                 "metrics": metrics,
                 "history": dict(self.history_cache),
                 "events": list(self.events),
@@ -2575,8 +2585,77 @@ class ProbeStudioService:
         self._emit_state()
         return report
 
+    # ------------------------------------------------------------------
+    # Randomized camera health monitor (3x/hour default)
+    # ------------------------------------------------------------------
+    def _health_cameras_snapshot(self) -> list[dict[str, Any]]:
+        """Collect current online + active stream health records for all cameras."""
+        now_mono = time.monotonic()
+        records: list[dict[str, Any]] = []
+        seen: set[str] = set()
+
+        def _append_cam(dev_id: str, name: str, online: bool | None) -> None:
+            if not dev_id or dev_id in seen:
+                return
+            seen.add(dev_id)
+            st = self.streams.get(dev_id)
+            last_media_age_s: float | None = None
+            stream_status: str | None = None
+            last_error: str | None = None
+            if st is not None:
+                stream_status = st.status
+                last_error = st.last_error
+                ref_mono = max(st.last_frame_monotonic, st.last_media_monotonic)
+                if ref_mono > 0:
+                    last_media_age_s = max(0.0, now_mono - ref_mono)
+                elif st.started_at_monotonic > 0:
+                    last_media_age_s = max(0.0, now_mono - st.started_at_monotonic)
+            records.append(
+                {
+                    "device_id": dev_id,
+                    "name": name,
+                    "online": online,
+                    "stream_status": stream_status,
+                    "last_media_age_s": last_media_age_s,
+                    "last_error": last_error,
+                }
+            )
+
+        if self.discovery is not None:
+            for cam in self.discovery.cameras:
+                _append_cam(cam.device_id, cam.name, cam.online)
+        for sh in self.shard_manager.shards.values():
+            if sh.discovery is None:
+                continue
+            for cam in sh.discovery.cameras:
+                _append_cam(cam.device_id, cam.name, cam.online)
+        for dev_id, st in self.streams.items():
+            if dev_id not in seen:
+                _append_cam(dev_id, st.camera_name, None)
+        return records
+
+    async def _health_refresh_discovery(self) -> None:
+        if self.auth_state == "authenticated" and self._client is not None:
+            await self.run_discovery(probe_rtc=False)
+
+    def start_health_monitor(self) -> dict[str, Any]:
+        self.health_monitor.start()
+        return self.health_monitor.status()
+
+    def get_health_monitor_status(self) -> dict[str, Any]:
+        return self.health_monitor.status()
+
+    def update_health_monitor_config(self, patch: dict[str, Any]) -> dict[str, Any]:
+        if patch.get("enabled") is True and not self.health_monitor.is_running:
+            self.health_monitor.start()
+        return self.health_monitor.update_config(patch)
+
+    async def run_health_check_now(self) -> dict[str, Any]:
+        return await self.health_monitor.run_check_once(trigger="manual")
+
     async def shutdown(self) -> None:
         await self._cancel_qr_task()
+        await self.health_monitor.stop()
         if self._auto_digest_task is not None and not self._auto_digest_task.done():
             self._auto_digest_task.cancel()
             try:

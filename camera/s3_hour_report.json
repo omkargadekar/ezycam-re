@@ -1,0 +1,307 @@
+{
+  "bucket": "fresco-erp-documents-prod",
+  "region": "ap-south-1",
+  "finished_at": "2026-12-21T13:19:08.265032+00:00",
+  "cameras": [
+    {
+      "camera_name": "HO Outlet-2",
+      "device_id": "be3619a4e0858fef09ye0s",
+      "camera_slug": "ho_outlet_2",
+      "total_clips": 54,
+      "archives_uploaded": [
+        {
+          "stitch": {
+            "out_path": "/home/solipsist/EzyKam-HA-integration/camera/ho_outlet_2/ho_outlet_2_20261221-121856_part01_15m.mp4",
+            "clips_used": 15,
+            "clips_input": 15,
+            "packets_muxed": 18289,
+            "duration_s": 915.39,
+            "size_bytes": 18646625,
+            "sha256": "6fa37bc6e87bcc7176d375ec2c2759c70542c0dce465269070eb558acc14757d"
+          },
+          "tar": {
+            "tar_path": "/home/solipsist/EzyKam-HA-integration/camera/ho_outlet_2/ho_outlet_2_20261221-121856_part01_15m.tar.gz",
+            "tar_size_bytes": 18492833,
+            "tar_sha256": "ad694d61a145e5499e3191dec3353007f1e8ccc9851b91f8f8c89b89c84de01d"
+          },
+          "s3": {
+            "s3_bucket": "fresco-erp-documents-prod",
+            "s3_key": "camera/ho_outlet_2/ho_outlet_2_20261221-121856_part01_15m.tar.gz",
+            "s3_uri": "s3://fresco-erp-documents-prod/camera/ho_outlet_2/ho_outlet_2_20261221-121856_part01_15m.tar.gz",
+            "size_bytes": 18492833,
+            "etag": "cf962c6998af925c3d20a5036b3406dc-3"
+          }
+        },
+        {
+          "stitch": {
+            "out_path": "/home/solipsist/EzyKam-HA-integration/camera/ho_outlet_2/ho_outlet_2_20261221-123542_part02_15m.mp4",
+            "clips_used": 15,
+            "clips_input": 15,
+            "packets_muxed": 18231,
+            "duration_s": 912.9,
+            "size_bytes": 22077949,
+            "sha256": "fbad8d605133aa002486303cd8c5b968a20521986f3ec279e7b619ec22caa860"
+          },
+          "tar": {
+            "tar_path": "/home/solipsist/EzyKam-HA-integration/camera/ho_outlet_2/ho_outlet_2_20261221-123542_part02_15m.tar.gz",
+            "tar_size_bytes": 21961183,
+            "tar_sha256": "48bb11a93ba4130e847e1b4b867ee82484d67bc00d1a38398dd29ae52b9cbcbb"
+          },
+          "s3": {
+            "s3_bucket": "fresco-erp-documents-prod",
+            "s3_key": "camera/ho_outlet_2/ho_outlet_2_20261221-123542_part02_15m.tar.gz",
+            "s3_uri": "s3://fresco-erp-documents-prod/camera/ho_outlet_2/ho_outlet_2_20261221-123542_part02_15m.tar.gz",
+            "size_bytes": 21961183,
+            "etag": "f7bb8baf436e0dce07015e4d376903ba-3"
+          }
+        },
+        {
+          "stitch": {
+            "out_path": "/home/solipsist/EzyKam-HA-integration/camera/ho_outlet_2/ho_outlet_2_20261221-125229_part03_15m.mp4",
+            "clips_used": 15,
+            "clips_input": 15,
+            "packets_muxed": 18387,
+            "duration_s": 920.65,
+            "size_bytes": 26244490,
+            "sha256": "3078e72d79d6c92173b8661af4476a3b6577766f18fa0ca6cc9344c7422d835a"
+          },
+          "tar": {
+            "tar_path": "/home/solipsist/EzyKam-HA-integration/camera/ho_outlet_2/ho_outlet_2_20261221-125229_part03_15m.tar.gz",
+            "tar_size_bytes": 26155659,
+            "tar_sha256": "86e2e77b28258466a0faf68a6837f2aceb15bc8860bdb523df8d9aedfb1d5ce6"
+          },
+          "s3": {
+            "s3_bucket": "fresco-erp-documents-prod",
+            "s3_key": "camera/ho_outlet_2/ho_outlet_2_20261221-125229_part03_15m.tar.gz",
+            "s3_uri": "s3://fresco-erp-documents-prod/camera/ho_outlet_2/ho_outlet_2_20261221-125229_part03_15m.tar.gz",
+            "size_bytes": 26155659,
+            "etag": "aef3a6fdbcccbeef37a0314fba056ba4-4"
+          }
+        },
+        {
+          "stitch": {
+            "out_path": "/home/solipsist/EzyKam-HA-integration/camera/ho_outlet_2/ho_outlet_2_20261221-130921_part04_15m.mp4",
+            "clips_used": 9,
+            "clips_input": 9,
+            "packets_muxed": 10620,
+            "duration_s": 532.19,
+            "size_bytes": 12417617,
+            "sha256": "bf3d13b278245e30e99271a4cc4dfbdf691f0a0ef7ce6b53164e2c3d0c2059d9"
+          },
+          "tar": {
+            "tar_path": "/home/solipsist/EzyKam-HA-integration/camera/ho_outlet_2/ho_outlet_2_20261221-130921_part04_15m.tar.gz",
+            "tar_size_bytes": 12348056,
+            "tar_sha256": "f84fe808a0da2e9cd8f5b93c256b401e9b51c1fcc4feeca1bbfcef221ad27886"
+          },
+          "s3": {
+            "s3_bucket": "fresco-erp-documents-prod",
+            "s3_key": "camera/ho_outlet_2/ho_outlet_2_20261221-130921_part04_15m.tar.gz",
+            "s3_uri": "s3://fresco-erp-documents-prod/camera/ho_outlet_2/ho_outlet_2_20261221-130921_part04_15m.tar.gz",
+            "size_bytes": 12348056,
+            "etag": "19117bc611dc8896b59cc9b22a95f6b5-2"
+          }
+        }
+      ]
+    },
+    {
+      "camera_name": "Bangali market cp",
+      "device_id": "be07b8c03c3de4d962srmp",
+      "camera_slug": "bangali_market_cp",
+      "total_clips": 53,
+      "archives_uploaded": [
+        {
+          "stitch": {
+            "out_path": "/home/solipsist/EzyKam-HA-integration/camera/bangali_market_cp/bangali_market_cp_20261221-121857_part01_15m.mp4",
+            "clips_used": 13,
+            "clips_input": 15,
+            "packets_muxed": 15151,
+            "duration_s": 759.11,
+            "size_bytes": 14925679,
+            "sha256": "3813d1efc89d19a331172e92e74378151bfc8ecae77eb7079e89329fb4fc2979"
+          },
+          "tar": {
+            "tar_path": "/home/solipsist/EzyKam-HA-integration/camera/bangali_market_cp/bangali_market_cp_20261221-121857_part01_15m.tar.gz",
+            "tar_size_bytes": 14758427,
+            "tar_sha256": "0fe57a08773291360c43c395047cefb4ee47248eadd094a50774a2b16ce44f45"
+          },
+          "s3": {
+            "s3_bucket": "fresco-erp-documents-prod",
+            "s3_key": "camera/bangali_market_cp/bangali_market_cp_20261221-121857_part01_15m.tar.gz",
+            "s3_uri": "s3://fresco-erp-documents-prod/camera/bangali_market_cp/bangali_market_cp_20261221-121857_part01_15m.tar.gz",
+            "size_bytes": 14758427,
+            "etag": "fdcf9f49ad2df2b0d74409b66773ba74-2"
+          }
+        },
+        {
+          "stitch": {
+            "out_path": "/home/solipsist/EzyKam-HA-integration/camera/bangali_market_cp/bangali_market_cp_20261221-123610_part02_15m.mp4",
+            "clips_used": 15,
+            "clips_input": 15,
+            "packets_muxed": 17656,
+            "duration_s": 883.05,
+            "size_bytes": 15513387,
+            "sha256": "98ed474003006254ca04904652c9b33eaeafdd32b992541bebbd07efe187fc3b"
+          },
+          "tar": {
+            "tar_path": "/home/solipsist/EzyKam-HA-integration/camera/bangali_market_cp/bangali_market_cp_20261221-123610_part02_15m.tar.gz",
+            "tar_size_bytes": 15298667,
+            "tar_sha256": "9027dd4d2049dd427413d8de2bc64c8c2d9fc8c31b6f4e6729588f8b2c6d5314"
+          },
+          "s3": {
+            "s3_bucket": "fresco-erp-documents-prod",
+            "s3_key": "camera/bangali_market_cp/bangali_market_cp_20261221-123610_part02_15m.tar.gz",
+            "s3_uri": "s3://fresco-erp-documents-prod/camera/bangali_market_cp/bangali_market_cp_20261221-123610_part02_15m.tar.gz",
+            "size_bytes": 15298667,
+            "etag": "d543d54b25d3f4f5fb5360af6db6c6df-2"
+          }
+        },
+        {
+          "stitch": {
+            "out_path": "/home/solipsist/EzyKam-HA-integration/camera/bangali_market_cp/bangali_market_cp_20261221-125308_part03_15m.mp4",
+            "clips_used": 15,
+            "clips_input": 15,
+            "packets_muxed": 17537,
+            "duration_s": 882.5,
+            "size_bytes": 23476976,
+            "sha256": "89686a593024929723e12450e4268125b6d8d491b6a70893dd65113aa52496b9"
+          },
+          "tar": {
+            "tar_path": "/home/solipsist/EzyKam-HA-integration/camera/bangali_market_cp/bangali_market_cp_20261221-125308_part03_15m.tar.gz",
+            "tar_size_bytes": 23334505,
+            "tar_sha256": "00373932d8e8ad161f4b8db034f17b29e79a432627eb3be848a16f576d40b906"
+          },
+          "s3": {
+            "s3_bucket": "fresco-erp-documents-prod",
+            "s3_key": "camera/bangali_market_cp/bangali_market_cp_20261221-125308_part03_15m.tar.gz",
+            "s3_uri": "s3://fresco-erp-documents-prod/camera/bangali_market_cp/bangali_market_cp_20261221-125308_part03_15m.tar.gz",
+            "size_bytes": 23334505,
+            "etag": "744dca0a06ea801f77440bf417e39d96-3"
+          }
+        },
+        {
+          "stitch": {
+            "out_path": "/home/solipsist/EzyKam-HA-integration/camera/bangali_market_cp/bangali_market_cp_20261221-131019_part04_15m.mp4",
+            "clips_used": 8,
+            "clips_input": 8,
+            "packets_muxed": 9134,
+            "duration_s": 456.83,
+            "size_bytes": 22206019,
+            "sha256": "325ed14d763a5305eae9e7e0a890396bf940c4cd1fbb0a534369b9bc97b18b9a"
+          },
+          "tar": {
+            "tar_path": "/home/solipsist/EzyKam-HA-integration/camera/bangali_market_cp/bangali_market_cp_20261221-131019_part04_15m.tar.gz",
+            "tar_size_bytes": 22170243,
+            "tar_sha256": "1796e1d069a94b71928fd3213fcbff25f07e17e8b840b2a704ad60164ed4bd29"
+          },
+          "s3": {
+            "s3_bucket": "fresco-erp-documents-prod",
+            "s3_key": "camera/bangali_market_cp/bangali_market_cp_20261221-131019_part04_15m.tar.gz",
+            "s3_uri": "s3://fresco-erp-documents-prod/camera/bangali_market_cp/bangali_market_cp_20261221-131019_part04_15m.tar.gz",
+            "size_bytes": 22170243,
+            "etag": "966a060797b1dde7714c8181d7ed5c95-3"
+          }
+        }
+      ]
+    },
+    {
+      "camera_name": "Ho Counter",
+      "device_id": "beb4700b168d814191ffpa",
+      "camera_slug": "ho_counter",
+      "total_clips": 54,
+      "archives_uploaded": [
+        {
+          "stitch": {
+            "out_path": "/home/solipsist/EzyKam-HA-integration/camera/ho_counter/ho_counter_20261221-121857_part01_15m.mp4",
+            "clips_used": 14,
+            "clips_input": 15,
+            "packets_muxed": 15223,
+            "duration_s": 830.78,
+            "size_bytes": 26325932,
+            "sha256": "2b6a4e517c23e29e8db5c8ab8c8cc292410f2ea33342ef21aba8597f959fc803"
+          },
+          "tar": {
+            "tar_path": "/home/solipsist/EzyKam-HA-integration/camera/ho_counter/ho_counter_20261221-121857_part01_15m.tar.gz",
+            "tar_size_bytes": 26268980,
+            "tar_sha256": "bdacb8a8c8df5d966ef96bb17d5f1f5705b8fb27a82380a48bb701eeb18831c9"
+          },
+          "s3": {
+            "s3_bucket": "fresco-erp-documents-prod",
+            "s3_key": "camera/ho_counter/ho_counter_20261221-121857_part01_15m.tar.gz",
+            "s3_uri": "s3://fresco-erp-documents-prod/camera/ho_counter/ho_counter_20261221-121857_part01_15m.tar.gz",
+            "size_bytes": 26268980,
+            "etag": "1b59170f441835d2c655a8b9ee155411-4"
+          }
+        },
+        {
+          "stitch": {
+            "out_path": "/home/solipsist/EzyKam-HA-integration/camera/ho_counter/ho_counter_20261221-123539_part02_15m.mp4",
+            "clips_used": 15,
+            "clips_input": 15,
+            "packets_muxed": 16443,
+            "duration_s": 897.36,
+            "size_bytes": 30654593,
+            "sha256": "d0c39cdf64b93a91a3015773ab3fbd1a8b2969d11ffa7066d86d288fc829c6c9"
+          },
+          "tar": {
+            "tar_path": "/home/solipsist/EzyKam-HA-integration/camera/ho_counter/ho_counter_20261221-123539_part02_15m.tar.gz",
+            "tar_size_bytes": 30594650,
+            "tar_sha256": "89c1bdd92f086b243db8d5652081ddf72f40ba495947eacd3d32a33a1c72c90e"
+          },
+          "s3": {
+            "s3_bucket": "fresco-erp-documents-prod",
+            "s3_key": "camera/ho_counter/ho_counter_20261221-123539_part02_15m.tar.gz",
+            "s3_uri": "s3://fresco-erp-documents-prod/camera/ho_counter/ho_counter_20261221-123539_part02_15m.tar.gz",
+            "size_bytes": 30594650,
+            "etag": "1ca524d8708a4eb78b564703c8208239-4"
+          }
+        },
+        {
+          "stitch": {
+            "out_path": "/home/solipsist/EzyKam-HA-integration/camera/ho_counter/ho_counter_20261221-125223_part03_15m.mp4",
+            "clips_used": 14,
+            "clips_input": 15,
+            "packets_muxed": 15460,
+            "duration_s": 843.72,
+            "size_bytes": 27141976,
+            "sha256": "079bfc8e5fae2625bdad4cf466c115b3f8dd9b9be69975261cb4cd1ae633486e"
+          },
+          "tar": {
+            "tar_path": "/home/solipsist/EzyKam-HA-integration/camera/ho_counter/ho_counter_20261221-125223_part03_15m.tar.gz",
+            "tar_size_bytes": 27084632,
+            "tar_sha256": "a4db9aded84731290e6d41a74a3b3bd0ae3197dac8f9c125c6b5895ef723d912"
+          },
+          "s3": {
+            "s3_bucket": "fresco-erp-documents-prod",
+            "s3_key": "camera/ho_counter/ho_counter_20261221-125223_part03_15m.tar.gz",
+            "s3_uri": "s3://fresco-erp-documents-prod/camera/ho_counter/ho_counter_20261221-125223_part03_15m.tar.gz",
+            "size_bytes": 27084632,
+            "etag": "1bd9ab531a44576921ef92c7943d4f8f-4"
+          }
+        },
+        {
+          "stitch": {
+            "out_path": "/home/solipsist/EzyKam-HA-integration/camera/ho_counter/ho_counter_20261221-130905_part04_15m.mp4",
+            "clips_used": 9,
+            "clips_input": 9,
+            "packets_muxed": 9871,
+            "duration_s": 538.7,
+            "size_bytes": 18042418,
+            "sha256": "28428948c3c0fc42fefe9042cfa8e189ba106cbbfafdacec28c9a7e53018a4fc"
+          },
+          "tar": {
+            "tar_path": "/home/solipsist/EzyKam-HA-integration/camera/ho_counter/ho_counter_20261221-130905_part04_15m.tar.gz",
+            "tar_size_bytes": 18006476,
+            "tar_sha256": "70a447d5f2fb7dd0a256a5e7679bf12c49e73dd3945e50d6913c71871892ec4f"
+          },
+          "s3": {
+            "s3_bucket": "fresco-erp-documents-prod",
+            "s3_key": "camera/ho_counter/ho_counter_20261221-130905_part04_15m.tar.gz",
+            "s3_uri": "s3://fresco-erp-documents-prod/camera/ho_counter/ho_counter_20261221-130905_part04_15m.tar.gz",
+            "size_bytes": 18006476,
+            "etag": "0f64fe9df6ac0d2aeb8048203044aa1b-3"
+          }
+        }
+      ]
+    }
+  ]
+}

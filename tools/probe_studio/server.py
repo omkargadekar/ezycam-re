@@ -907,9 +907,33 @@ def create_app(service: ProbeStudioService) -> web.Application:
         svc = request.app[SERVICE_KEY]
         return web.json_response({"ok": True, "bakeoff": svc.get_bakeoff_report()})
 
+    async def handle_health_monitor_status(request: web.Request) -> web.Response:
+        svc = request.app[SERVICE_KEY]
+        return web.json_response({"ok": True, "health_monitor": svc.get_health_monitor_status()})
+
+    async def handle_health_monitor_config(request: web.Request) -> web.Response:
+        svc = request.app[SERVICE_KEY]
+        try:
+            body = await _parse_json_body(request)
+            status = svc.update_health_monitor_config(body)
+            return web.json_response({"ok": True, "health_monitor": status})
+        except (ValueError, TypeError) as exc:
+            return _json_error(str(exc), status=400, code="bad_request")
+
+    async def handle_health_monitor_run_now(request: web.Request) -> web.Response:
+        svc = request.app[SERVICE_KEY]
+        summary = await svc.run_health_check_now()
+        return web.json_response({"ok": True, "result": summary})
+
+    async def on_startup(app: web.Application) -> None:
+        svc = app[SERVICE_KEY]
+        if svc.health_monitor.config.enabled:
+            svc.start_health_monitor()
+
     async def on_cleanup(app: web.Application) -> None:
         await app[SERVICE_KEY].shutdown()
 
+    app.on_startup.append(on_startup)
     app.on_cleanup.append(on_cleanup)
     app.router.add_get("/", handle_index)
     app.router.add_static("/static", STATIC_DIR)
@@ -975,6 +999,9 @@ def create_app(service: ProbeStudioService) -> web.Application:
     app.router.add_post("/api/hq/ingest", handle_hq_ingest)
     app.router.add_get("/api/hq/inbox", handle_hq_inbox)
     app.router.add_get("/api/bakeoff", handle_bakeoff)
+    app.router.add_get("/api/health-monitor", handle_health_monitor_status)
+    app.router.add_post("/api/health-monitor/config", handle_health_monitor_config)
+    app.router.add_post("/api/health-monitor/run-now", handle_health_monitor_run_now)
     app.router.add_post("/api/cameras/stream-multi", handle_stream_multi)
     app.router.add_post("/api/cameras/{device_id}/snapshot", handle_snapshot_save)
     app.router.add_get("/api/cameras/{device_id}/snapshot.jpg", handle_snapshot_jpg)
